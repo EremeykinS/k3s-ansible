@@ -291,6 +291,11 @@ jobs:
 
   test-ha:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        start: ['v1.33.4+k3s1', 'v1.33.5+k3s1']
+        attempt: [1, 2]
     # K3s requires privileged containers to run inside Docker and access to cgrougs.
     env:
       SERVERS: server-node1 server-node2 server-node3
@@ -333,10 +338,28 @@ jobs:
             docker exec $SERVER zypper install -y python3-rpm
           done
 
+      - name: Set the starting k3s_version
+        run: |
+          sed -i 's/k3s_version: .*/k3s_version: ${{ matrix.start }}/' tests/ha.yml
+          grep k3s_version tests/ha.yml
+
       - name: Run Playbook
         env:
           ANSIBLE_FORCE_COLOR: '1'
         run: ansible-playbook playbooks/site.yml -i tests/ha.yml
+
+      - name: Show how each server joined etcd
+        if: always()
+        run: |
+          for SERVER in $SERVERS; do
+            echo "::group::$SERVER"
+            docker exec $SERVER systemctl show k3s -p ActiveState,SubState,Result,NRestarts,ExecMainStatus || true
+            docker exec $SERVER journalctl --no-pager -o short-precise \
+              _SYSTEMD_UNIT=k3s.service + UNIT=k3s.service + SYSLOG_IDENTIFIER=k3s \
+              | grep -E 'Starting k3s v|Adding member|Starting etcd|Waiting for other members|Retrying etcd cluster join|level=fatal|panic:|containerd exited|Cluster/MemberAdd|ignoring conf change|Promoted learner|k3s is up and running|k3s\.service: |Lightweight Kubernetes' || true
+            docker exec $SERVER tail -n 20 /var/lib/rancher/k3s/agent/containerd/containerd.log || true
+            echo "::endgroup::"
+          done
 
       - name: Verify K3s is running on servers
         run: docker exec server-node1 k3s kubectl get nodes | grep Ready | wc -l | grep 3
@@ -358,7 +381,7 @@ jobs:
 
       - name: Modify the k3s_version in inventory for upgrade
         run: |
-          sed -i 's/k3s_version: v1.33.4+k3s1/k3s_version: v1.34.1+k3s1/' tests/ha.yml
+          sed -i 's/k3s_version: .*/k3s_version: v1.34.1+k3s1/' tests/ha.yml
 
       - name: Run Upgrade Playbook
         run: ansible-playbook playbooks/upgrade.yml -i tests/ha.yml
